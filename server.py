@@ -1,47 +1,43 @@
-import os, re, httpx
+import os, re
 from urllib.parse import quote_plus
 from bs4 import BeautifulSoup
+from curl_cffi import requests as cffi
 from mcp.server.fastmcp import FastMCP
 
-UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-      "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36")
 COOKIE = os.getenv("UC_COOKIE", "")
 
 mcp = FastMCP("unknowncheats", host="0.0.0.0", port=int(os.getenv("PORT", "8000")))
 
-def _client() -> httpx.AsyncClient:
-    headers = {"User-Agent": UA, "Accept-Language": "en-US,en;q=0.9"}
+def _get(url: str) -> str:
+    headers = {}
     if COOKIE:
         headers["Cookie"] = COOKIE
-    return httpx.AsyncClient(headers=headers, timeout=30.0, follow_redirects=True)
+    r = cffi.get(url, headers=headers, impersonate="chrome124", timeout=30)
+    return r.text
 
 @mcp.tool()
 async def uc_search(query: str, limit: int = 15) -> str:
-    """Search unknowncheats.me via Bing. Returns title + url lines."""
+    """Search unknowncheats.me via Bing with Chrome TLS impersonation."""
     q = f"site:unknowncheats.me {query}"
-    url = f"https://www.bing.com/search?q={quote_plus(q)}&count={limit}"
-    async with _client() as c:
-        r = await c.get(url)
-    soup = BeautifulSoup(r.text, "html.parser")
+    html = _get(f"https://www.bing.com/search?q={quote_plus(q)}&count={limit}")
+    soup = BeautifulSoup(html, "html.parser")
     out = []
-    for li in soup.select("li.b_algo")[:limit]:
-        a = li.select_one("h2 a")
-        if not a: continue
+    for a in soup.select("h2 a"):
         href = a.get("href", "")
         if "unknowncheats.me" in href:
             out.append(f"- {a.get_text(strip=True)}\n  {href}")
-    return "\n".join(out) if out else "no hits"
+            if len(out) >= limit: break
+    return "\n".join(out) if out else "no hits (bing likely served a bot page)"
 
 @mcp.tool()
 async def uc_fetch(url: str, max_posts: int = 10) -> str:
-    """Fetch a UC thread or page. Returns cleaned text."""
+    """Fetch a UC thread or page with Chrome TLS impersonation."""
     if "unknowncheats.me" not in url:
         return "refuse: non-UC url"
-    async with _client() as c:
-        r = await c.get(url)
-    if "Checking your browser" in r.text or "Verifying your browser" in r.text:
-        return "blocked by UC anti-bot — refresh UC_COOKIE env var with a fresh cf_clearance"
-    soup = BeautifulSoup(r.text, "html.parser")
+    html = _get(url)
+    if "Checking your browser" in html or "Verifying your browser" in html or "cf-browser-verification" in html:
+        return "still blocked by cloudflare — cloud scraping of UC from datacenter IPs doesn't work reliably"
+    soup = BeautifulSoup(html, "html.parser")
     title_el = soup.select_one("title")
     title = title_el.get_text(strip=True) if title_el else url
     blocks = soup.select("div.post_body, blockquote.postcontent, div.postcontent")
